@@ -1,0 +1,66 @@
+name: Release
+
+# Pushing a tag such as v1.0.0 builds the programs and puts them in a draft release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built on an old system, because the program needs a glibc at least as new as this one.
+          - { name: linux-x86_64, runner: ubuntu-latest, container: "ubuntu:22.04" }
+          - { name: linux-aarch64, runner: ubuntu-24.04-arm, container: "ubuntu:22.04" }
+          - { name: macos-aarch64, runner: macos-latest }
+          - { name: windows-x86_64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools (Linux)
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates cmake curl gh git python3 sqlite3
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install build tools (Windows)
+        if: runner.os == 'Windows'
+        run: choco install -y sqlite
+      - uses: actions/checkout@v6
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Pack and upload
+        run: |
+          folder="jumbo-$GITHUB_REF_NAME-${{ matrix.name }}"
+          mkdir "$folder"
+          cp README.md LICENSE "$folder"
+          python=$(command -v python3 || command -v python)
+          "$python" tools/licenses.py "$folder/THIRD-PARTY-LICENSES.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/jumbo.exe "$folder"
+            7z a "$folder.zip" "$folder"
+            gh release upload "$GITHUB_REF_NAME" "$folder.zip"
+          else
+            cp target/release/jumbo "$folder"
+            tar -czf "$folder.tar.gz" "$folder"
+            gh release upload "$GITHUB_REF_NAME" "$folder.tar.gz"
+          fi
