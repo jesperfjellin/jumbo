@@ -150,7 +150,16 @@ fn repeated_features_are_loaded_once() {
     assert_eq!(counts(&report), [5, 0, 0, 0]);
     assert_eq!(report["duplicates_in_files"], 2);
     assert_eq!(t.count("roads"), 5);
-    assert_eq!(counts(&t.load("roads.geojson")), [0, 0, 7, 0]);
+    // Later loads count the repeats in the same way, also when they changed.
+    let report = t.load("roads.geojson");
+    assert_eq!((counts(&report), &report["duplicates_in_files"]), ([0, 0, 5, 0], &json!(2)));
+    for road in list.iter_mut().filter(|r| r.1["id"] == 2) {
+        road.1["lanes"] = json!(9);
+    }
+    t.write("roads.geojson", &list);
+    let report = t.load("roads.geojson");
+    assert_eq!((counts(&report), &report["duplicates_in_files"]), ([0, 1, 4, 0], &json!(2)));
+    assert_eq!(t.one::<i64>("SELECT count(*) FROM roads WHERE lanes = 9"), 1);
 
     // Rows that an earlier tool stacked are reported, and removed only on request.
     t.sql("INSERT INTO roads (id, name, lanes, geom) SELECT id, name, lanes, geom FROM roads WHERE id = 1");

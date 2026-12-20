@@ -541,17 +541,19 @@ impl<'a> Sync<'a> {
         Ok(())
     }
 
-    /// Finds features that are repeated in the files (`jumbo_x`) among those in `candidates`.
+    /// Finds the features that repeat an earlier feature of the files (`jumbo_x`). All of them, so
+    /// that every load counts them in the same way. With a key, also stops if the key of one of the
+    /// `candidates` belongs to features with different content.
     fn find_duplicates(&mut self, candidates: &str) -> Result<u64> {
-        self.tx.batch_execute(&format!(
+        self.tx.batch_execute(
             "CREATE TEMP TABLE jumbo_x ON COMMIT DROP AS
              SELECT rid FROM (
                  SELECT rid, row_number() OVER (PARTITION BY i, h ORDER BY rid) AS n
-                 FROM {candidates} JOIN (SELECT i, h FROM {candidates} GROUP BY i, h HAVING count(*) > 1) d
-                 USING (i, h)) x
+                 FROM pg_temp.jumbo_s
+                 JOIN (SELECT i, h FROM pg_temp.jumbo_s GROUP BY i, h HAVING count(*) > 1) d USING (i, h)) x
              WHERE n > 1;
-             ANALYZE pg_temp.jumbo_x"
-        ))?;
+             ANALYZE pg_temp.jumbo_x",
+        )?;
         self.report.duplicates_in_files = self.count("jumbo_x")?;
         if self.report.matched_by != MatchedBy::Key {
             return Ok(self.report.duplicates_in_files);
@@ -633,10 +635,14 @@ impl<'a> Sync<'a> {
 
         let different = self.count("jumbo_l")?;
         let duplicates = self.find_duplicates("pg_temp.jumbo_l")?;
-        self.report.unchanged = self.report.features - different;
+        // The repeats of a feature have the same identity and content, so they are all among the
+        // different ones or none of them is.
+        let sql = "SELECT count(*) FROM pg_temp.jumbo_x JOIN pg_temp.jumbo_l USING (rid)";
+        let different_repeats = self.tx.query_one(sql, &[])?.get::<_, i64>(0) as u64;
+        self.report.unchanged = self.report.features - different - (duplicates - different_repeats);
         self.pair()?;
         self.report.changed = self.count("jumbo_p")?;
-        self.report.new = different - duplicates - self.report.changed;
+        self.report.new = different - different_repeats - self.report.changed;
         if self.report.changed > 0 {
             self.count_changed_columns()?;
         }
